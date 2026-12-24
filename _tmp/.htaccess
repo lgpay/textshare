@@ -1,6 +1,8 @@
+# 笔记文件不允许通过 Web 直接访问（Apache 2.4 与 2.2 两种写法）
 <IfModule mod_authz_core.c>
     Require all denied
 </IfModule>
 <IfModule !mod_authz_core.c>
-    Order allow,deny
+    Order deny,allow
+    Deny from all
 </IfModule>
