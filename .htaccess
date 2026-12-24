@@ -1,6 +1,10 @@
 Options -Indexes
 RewriteEngine On
-RewriteRule ^([a-zA-Z0-9_-]+)$ index.php?note=$1 [QSA]
+
+# 笔记存储目录永不对外提供访问
+RewriteRule ^_tmp(/|$) - [R=404,L]
+
+RewriteRule ^([a-zA-Z0-9_-]+)$ index.php?note=$1 [QSA,L]
 
 <IfModule mod_headers.c>
     Header set X-Robots-Tag: "noindex, nofollow"

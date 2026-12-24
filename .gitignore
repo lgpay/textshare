@@ -1,0 +1,6 @@
+# 笔记内容和锁文件绝不进仓库
+_tmp/*
+!_tmp/.htaccess
+
+# Basic Auth 密码文件
+.htpasswd

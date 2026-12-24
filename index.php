@@ -1,293 +1,431 @@
 <?php
 
-// 设置笔记保存的目录路径，建议使用绝对路径，并确保该路径位于文档根目录之外以提高安全性。
+// 笔记保存目录。建议改成文档根目录之外的绝对路径，安全性更好；
+// 默认放在项目内的 _tmp/，靠 _tmp/.htaccess 拒绝直接访问（仅 Apache 有效）。
 $notes_directory = __DIR__ . '/_tmp';
-
-// 获取保存笔记的真实路径
 $absolute_notes_directory = realpath($notes_directory);
 
-// 验证保存路径是否有效且是一个目录
-if (!$absolute_notes_directory || !is_dir($absolute_notes_directory)) {
-    die('Invalid save path');
+$MAX_NOTE_SIZE = 1024 * 100;   // 单篇笔记上限 100KB
+$MAX_NAME_LENGTH = 64;         // 笔记名最大长度
+
+// 随机名长度（字节数，十六进制字符数 = 字节数 × 2），默认 6 字节 = 12 位（48 bit）。
+// 可用环境变量 TEXTSHARE_RANDOM_BYTES 自定义，取值 2–32；不建议小于 6，太短会被枚举。
+// Apache 可在 .htaccess 里写 SetEnv TEXTSHARE_RANDOM_BYTES 8，Nginx 用 fastcgi_param 传入。
+$RANDOM_BYTES = 6;
+$random_bytes_env = isset($_SERVER['TEXTSHARE_RANDOM_BYTES'])
+    ? $_SERVER['TEXTSHARE_RANDOM_BYTES']
+    : getenv('TEXTSHARE_RANDOM_BYTES');
+if (is_string($random_bytes_env) && ctype_digit($random_bytes_env)) {
+    $random_bytes_value = (int) $random_bytes_env;
+    if ($random_bytes_value >= 2 && $random_bytes_value <= 32) {
+        $RANDOM_BYTES = $random_bytes_value;
+    }
 }
 
-// 禁用缓存，以确保每次访问都获取最新的笔记内容
-header('Cache-Control: no-store');
-
-// 定义随机名称的字节长度（2 字节 => 4 位十六进制字符）
-$random_bytes_length = 2; // 2 字节 = 4 位十六进制字符
-
-// API 处理逻辑
-// 1. 新建随机地址文本，/?new&text=xxxx，返回新建文本的URL
-if (isset($_GET['new']) && isset($_GET['text'])) {
-    // 生成随机名称
-    $random_note_name = bin2hex(random_bytes($random_bytes_length)); // 使用定义的字节长度
-    $note_file_path = $absolute_notes_directory . DIRECTORY_SEPARATOR . $random_note_name;
-
-    // 保存文本内容
-    $note_content = $_GET['text'];
-    if (strlen($note_content) > 1024 * 100) {
-        die('Content too large');
-    }
-    file_put_contents($note_file_path, $note_content);
-
-    // 返回新建文本的 URL
-    header('Content-Type: application/json');
-    echo json_encode([
-        'url' => $_SERVER['REQUEST_SCHEME'] . '://' . $_SERVER['HTTP_HOST'] . '/' . $random_note_name
-    ]);
+function fail($code, $message)
+{
+    http_response_code($code);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo $message;
     exit;
 }
 
-// 获取笔记的名称（通过URL参数传递）
-$note_name = isset($_GET['note']) ? trim($_GET['note']) : null;
-
-// API 处理逻辑
-// 2. 新建或修改指定名称的笔记本，/name?text=xxxx，返回保存状态
-if ($note_name && isset($_GET['text'])) {
-    // 验证笔记名称的合法性
-    if (strlen($note_name) > 64 || !preg_match('/^[a-zA-Z0-9_-]+$/', $note_name)) {
-        die('Invalid note name');
-    }
-
-    // 处理笔记文件路径
-    $sanitized_note_name = basename($note_name);
-    $note_file_path = $absolute_notes_directory . DIRECTORY_SEPARATOR . $sanitized_note_name;
-
-    // 保存或更新文本内容
-    $note_content = $_GET['text'];
-    if (strlen($note_content) > 1024 * 100) {
-        die('Content too large');
-    }
-
-    // 写入文件
-    file_put_contents($note_file_path, $note_content);
-
-    // 返回保存状态
-    header('Content-Type: application/json');
-    echo json_encode([
-        'status' => 'success',
-        'message' => 'Note saved successfully.'
-    ]);
+function json_response($data, $code = 200)
+{
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($data);
     exit;
 }
 
-// 验证笔记名称的合法性（为空、长度超出限制或包含非法字符）
-if (!$note_name || strlen($note_name) > 64 || !preg_match('/^[a-zA-Z0-9_-]+$/', $note_name)) {
-    // 如果笔记名称不合法，生成一个随机名称（使用定义的字节长度），并重定向到该新名称的页面
-    $random_note_name = bin2hex(random_bytes($random_bytes_length)); // 使用定义的字节长度
-    header("Location: /" . $random_note_name); // 重定向到没有查询参数的URL
-    exit;
+function is_valid_note_name($name, $max_length)
+{
+    return is_string($name)
+        && $name !== ''
+        && strlen($name) <= $max_length
+        && preg_match('/^[a-zA-Z0-9_-]+$/', $name) === 1;
 }
 
-// 使用basename函数确保笔记名称不包含路径信息，防止目录遍历攻击
-$sanitized_note_name = basename($note_name);
-$note_file_path = $absolute_notes_directory . DIRECTORY_SEPARATOR . $sanitized_note_name;
-
-// 验证文件路径是否位于笔记保存目录下，防止恶意路径注入
-if (strpos($note_file_path, $absolute_notes_directory) !== 0) {
-    die('Invalid note path');
+function note_path($directory, $name)
+{
+    // 名称已通过正则校验（无斜杠、无点），basename 是第二道防线
+    return $directory . DIRECTORY_SEPARATOR . basename($name);
 }
 
-// API 处理逻辑
-// 3. 获取笔记内容，/name?raw，返回文本内容
-if (isset($_GET['raw'])) {
-    if (is_file($note_file_path)) {
-        header('Content-Type: text/plain');
-        readfile($note_file_path);
-    } else {
-        header('HTTP/1.0 404 Not Found');
-        echo 'Note not found';
-    }
-    exit;
-}
-
-// 定义笔记的最大允许大小（100KB），防止上传大文件造成服务器压力
-$MAX_NOTE_SIZE = 1024 * 100; // 100KB
-
-// 处理POST请求，用户可以通过POST请求创建或更新笔记内容
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $note_content = isset($_POST['text']) ? $_POST['text'] : file_get_contents("php://input");
-
-    // 检查内容大小是否超出限制
-    if (strlen($note_content) > $MAX_NOTE_SIZE) {
-        die('Content too large');
-    }
-
-    try {
-        // 使用文件锁防止并发写入问题
-        $file_handle = fopen($note_file_path, 'c');
-        if (flock($file_handle, LOCK_EX)) {
-            // 如果有内容，则写入文件；如果为空，则删除文件
-            if (strlen($note_content)) {
-                if (file_put_contents($note_file_path, $note_content) === false) {
-                    error_log("Failed to save note to path: $note_file_path");
-                    die('Failed to save the note');
-                }
-            } elseif (is_file($note_file_path) && !unlink($note_file_path)) {
-                error_log("Failed to delete the note at path: $note_file_path");
-                die('Failed to delete the note');
-            }
-            flock($file_handle, LOCK_UN);
+// 在全局锁内原子写入：先写临时文件再 rename，读者永远看不到写一半的内容。
+// $content 为空字符串时删除笔记。$must_not_exist 为 true 时目标已存在则返回 false（供随机名查重重试）。
+function save_note($directory, $path, $content, $must_not_exist = false)
+{
+    $lock_handle = fopen($directory . DIRECTORY_SEPARATOR . '.lock', 'c');
+    if ($lock_handle === false || !flock($lock_handle, LOCK_EX)) {
+        if ($lock_handle !== false) {
+            fclose($lock_handle);
         }
-        fclose($file_handle);
-    } catch (Exception $e) {
-        error_log('Error: ' . $e->getMessage());
-        die('An error occurred: ' . $e->getMessage());
+        return false;
     }
-    exit;
-}
 
-// 检查是否请求原始笔记内容（通常通过curl或wget等命令行工具请求）
-if (isset($_GET['raw']) || strpos($_SERVER['HTTP_USER_AGENT'], 'curl') === 0 || strpos($_SERVER['HTTP_USER_AGENT'], 'Wget') === 0) {
-    if (is_file($note_file_path)) {
-        header('Content-type: text/plain');
-        readfile($note_file_path);
+    $ok = true;
+    if ($must_not_exist && file_exists($path)) {
+        $ok = false;
+    } elseif ($content === '') {
+        if (is_file($path) && !unlink($path)) {
+            $ok = false;
+        }
     } else {
-        header('HTTP/1.0 404 Not Found');
+        $tmp_path = tempnam($directory, '.tmp-');
+        if ($tmp_path === false
+            || file_put_contents($tmp_path, $content) !== strlen($content)
+            || !rename($tmp_path, $path)
+        ) {
+            if ($tmp_path !== false && is_file($tmp_path)) {
+                unlink($tmp_path);
+            }
+            $ok = false;
+        }
+    }
+
+    flock($lock_handle, LOCK_UN);
+    fclose($lock_handle);
+    return $ok;
+}
+
+// 读取 POST 写入的内容：优先表单字段 text，否则取原始请求体。
+function read_post_text($max_size)
+{
+    // urlencode 后中文每字节变 3 字符，请求体上限按 3 倍放行，解码后再查真实大小。
+    // 这道检查也防止 post_max_size 超限时 $_POST 为空、被误判为“清空笔记”。
+    $content_length = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+    if ($content_length > $max_size * 3 + 1024) {
+        fail(413, 'Content too large');
+    }
+    if (isset($_POST['text'])) {
+        if (!is_string($_POST['text'])) {
+            fail(400, 'Invalid text');
+        }
+        $text = $_POST['text'];
+    } else {
+        $text = file_get_contents('php://input');
+        if ($text === false) {
+            $text = '';
+        }
+    }
+    if (strlen($text) > $max_size) {
+        fail(413, 'Content too large');
+    }
+    return $text;
+}
+
+// 部署在子目录时（SCRIPT_NAME 形如 /notes/index.php）返回 '/notes'，根目录返回 ''。
+function base_path()
+{
+    $script = isset($_SERVER['SCRIPT_NAME']) ? $_SERVER['SCRIPT_NAME'] : '/index.php';
+    $dir = str_replace('\\', '/', dirname($script));
+    return ($dir === '/' || $dir === '.') ? '' : rtrim($dir, '/');
+}
+
+function note_url($name)
+{
+    $path = base_path() . '/' . $name;
+    $host = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '';
+    // Host 头可伪造，只接受合法形态，否则退回相对路径
+    if (!preg_match('/^[a-zA-Z0-9.-]+(:[0-9]+)?$/', $host)
+        && !preg_match('/^\[[0-9a-fA-F:]+\](:[0-9]+)?$/', $host)
+    ) {
+        return $path;
+    }
+    $https = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== '' && $_SERVER['HTTPS'] !== 'off';
+    return ($https ? 'https' : 'http') . '://' . $host . $path;
+}
+
+if (!$absolute_notes_directory || !is_dir($absolute_notes_directory)) {
+    fail(500, 'Invalid save path');
+}
+
+// 安全头：笔记 URL 本身就是访问凭证，Referrer 必须掐掉，页面不允许被嵌套
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+header('X-Frame-Options: DENY');
+header("Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+
+$method = isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';
+$note_name = isset($_GET['note']) ? $_GET['note'] : null;
+if (is_string($note_name)) {
+    $note_name = trim($note_name);
+}
+
+// 写操作只走 POST。旧版 GET ?text= 写接口已移除，明确返回 405，避免旧脚本静默丢数据。
+if ($method === 'GET' && isset($_GET['text'])) {
+    header('Allow: POST');
+    fail(405, 'Method not allowed: use POST to save a note');
+}
+
+// API 1：新建随机地址笔记。POST /?new，表单字段 text 或原始请求体，返回 JSON（含 URL）
+if ($method === 'POST' && isset($_GET['new'])) {
+    $note_content = read_post_text($MAX_NOTE_SIZE);
+    if ($note_content === '') {
+        fail(400, 'Empty content');
+    }
+    for ($attempt = 0; $attempt < 20; $attempt++) {
+        $random_note_name = bin2hex(random_bytes($RANDOM_BYTES));
+        $path = note_path($absolute_notes_directory, $random_note_name);
+        if (save_note($absolute_notes_directory, $path, $note_content, true)) {
+            json_response(['name' => $random_note_name, 'url' => note_url($random_note_name)], 201);
+        }
+        if (!file_exists($path)) {
+            fail(500, 'Failed to save the note');
+        }
+        // 撞名则换一个重试，绝不覆盖已有笔记
+    }
+    fail(500, 'Failed to allocate a note name');
+}
+
+// 无有效笔记名：GET 跳转到一个新的随机地址，POST 直接报错
+if (!is_valid_note_name($note_name, $MAX_NAME_LENGTH)) {
+    if ($method === 'POST') {
+        fail(400, 'Invalid note name');
+    }
+    do {
+        $random_note_name = bin2hex(random_bytes($RANDOM_BYTES));
+    } while (file_exists(note_path($absolute_notes_directory, $random_note_name)));
+    header('Location: ' . base_path() . '/' . $random_note_name, true, 302);
+    exit;
+}
+
+$note_file_path = note_path($absolute_notes_directory, $note_name);
+
+// API 2：新建或修改指定名称笔记。POST /name，内容为空则删除该笔记
+if ($method === 'POST') {
+    $note_content = read_post_text($MAX_NOTE_SIZE);
+    if (!save_note($absolute_notes_directory, $note_file_path, $note_content)) {
+        fail(500, 'Failed to save the note');
+    }
+    json_response(['status' => 'success', 'message' => 'Note saved successfully.']);
+}
+
+if ($method !== 'GET' && $method !== 'HEAD') {
+    header('Allow: GET, HEAD, POST');
+    fail(405, 'Method not allowed');
+}
+
+// API 3：获取原始文本。GET /name?raw，或 curl/Wget 直接访问 /name
+$user_agent = isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '';
+$is_cli_client = preg_match('/^(curl|Wget)\//i', $user_agent) === 1;
+if (isset($_GET['raw']) || $is_cli_client) {
+    if (!is_file($note_file_path)) {
+        fail(404, 'Note not found');
+    }
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Content-Length: ' . filesize($note_file_path));
+    if ($method === 'GET') {
+        readfile($note_file_path);
     }
     exit;
 }
 
-// 判断笔记文件是否存在，以确定是否是新笔记
 $is_new_note = !is_file($note_file_path);
+$note_content = $is_new_note ? '' : file_get_contents($note_file_path);
+if ($note_content === false) {
+    fail(500, 'Failed to read the note');
+}
+// ENT_SUBSTITUTE：非法 UTF-8 时用替换字符显示，而不是整篇变空白
+$note_content_escaped = htmlspecialchars($note_content, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$note_name_escaped = htmlspecialchars($note_name, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
-// 读取现有笔记内容并转义特殊字符，防止XSS攻击
-$note_content_escaped = is_file($note_file_path) ? htmlspecialchars(file_get_contents($note_file_path), ENT_QUOTES, 'UTF-8') : '';
-$note_name_escaped = htmlspecialchars($sanitized_note_name, ENT_QUOTES, 'UTF-8');
+// 标签页标题取内容首行，方便区分多个标签；空笔记用笔记名
+$page_title = $note_name;
+foreach (preg_split('/\R/', $note_content) as $line) {
+    $line = trim($line);
+    if ($line !== '') {
+        $page_title = function_exists('mb_substr') ? mb_substr($line, 0, 20, 'UTF-8') : substr($line, 0, 60);
+        break;
+    }
+}
+$page_title_escaped = htmlspecialchars($page_title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
 ?>
-
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?php echo $note_name_escaped; ?></title>
-    <link rel="icon" href="favicon.ico" sizes="any">
-    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <title><?php echo $page_title_escaped; ?> · TextShare</title>
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f5f7">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#14161a">
+    <link rel="icon" href="<?php echo base_path(); ?>/favicon.ico" sizes="any">
+    <link rel="icon" href="<?php echo base_path(); ?>/favicon.svg" type="image/svg+xml">
     <style>
+        * { box-sizing: border-box; }
         body {
             margin: 0;
-            background: #ebeef1;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                         "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            background: #f4f5f7;
+            color: #1a1d21;
         }
         .container {
             display: flex;
             flex-direction: column;
-            position: absolute;
-            top: 20px;
-            right: 20px;
-            bottom: 20px;
-            left: 20px;
+            gap: 16px;
+            max-width: 1080px;
+            height: 100dvh;
+            margin: 0 auto;
+            padding: 20px;
         }
         .content-area {
             flex: 1;
             display: flex;
             flex-direction: column;
+            min-height: 0;
+            background: #fff;
+            border: 1px solid #e6e8ec;
+            border-radius: 16px;
+            box-shadow: 0 8px 30px rgba(20, 24, 40, .06);
+            overflow: hidden;
         }
         #content, #readonly-content {
+            flex: 1;
             margin: 0;
-            padding: 20px;
+            padding: 24px 28px;
             overflow-y: auto;
             resize: none;
             width: 100%;
-            height: 100%;
-            box-sizing: border-box;
-            border: 1px solid #ddd;
-            outline: none;
+            border: none;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            font-size: 16px;
+            line-height: 1.75;
         }
+        #content:focus { outline: none; }
         #readonly-content {
-            background: #f9f9f9;
+            white-space: pre-wrap;
+            word-break: break-word;
+            touch-action: manipulation;
         }
-        .printable {
-            display: none;
+        .status-bar {
+            display: flex;
+            justify-content: space-between;
+            gap: 16px;
+            min-height: 22px;
+            padding: 0 28px 12px;
+            font-size: 13px;
+            color: #9aa1ab;
         }
+        #save-status.error, #word-count.error { color: #d64541; }
+        #word-count { flex-shrink: 0; }
+        #readonly-content a {
+            color: #2563eb;
+            text-decoration: underline;
+            text-underline-offset: 3px;
+            word-break: break-all;
+        }
+        .printable { display: none; }
         .button-container {
             display: flex;
-            flex-direction: column;
+            flex-direction: row;
+            flex-wrap: wrap;
             gap: 10px;
-            margin-top: 20px;
         }
         .button-container button {
-            padding: 10px 20px;
-            font-size: 16px;
+            flex: 1 1 100px;
+            padding: 11px 16px;
+            font: inherit;
+            font-size: 15px;
             cursor: pointer;
-            background-color: #007bff;
+            background: #fff;
+            color: #1a1d21;
+            border: 1px solid #e6e8ec;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(20, 24, 40, .04);
+            transition: background .15s ease, transform .15s ease;
+        }
+        .button-container button:hover { background: #f7f8fa; }
+        .button-container button:active { transform: scale(.98); }
+        #toggle-mode {
+            background: #1a1d21;
+            border-color: #1a1d21;
             color: #fff;
-            border: none;
-            border-radius: 4px;
-            transition: background-color 0.3s ease;
         }
-        .button-container button:hover {
-            background-color: #0056b3;
-        }
+        #toggle-mode:hover { background: #2c3138; }
+        #clear-button { color: #d64541; }
+        #clear-button:hover { background: #fdf0ef; }
         .copy-success {
             position: fixed;
-            bottom: 120px;
+            bottom: 28px;
             left: 50%;
             transform: translateX(-50%);
-            background: #28a745;
+            background: #1a1d21;
             color: #fff;
-            padding: 10px 20px;
-            border-radius: 4px;
+            padding: 10px 18px;
+            border-radius: 999px;
+            font-size: 14px;
+            box-shadow: 0 8px 24px rgba(20, 24, 40, .18);
             display: none;
             z-index: 1000;
         }
         #qr-code-container {
-            margin-top: 20px;
-            display: flex;
+            display: none;
             justify-content: center;
             background: #fff;
-            padding: 10px;
-            border-radius: 4px;
-            border: none;
+            border: 1px solid #e6e8ec;
+            border-radius: 16px;
+            box-shadow: 0 8px 30px rgba(20, 24, 40, .06);
+            padding: 16px;
+        }
+        #qr-code-container { cursor: zoom-in; }
+        #qr-code-container img, #qr-code-container canvas { display: block; }
+        #qr-code-container.enlarged { cursor: zoom-out; }
+        #qr-code-container.enlarged img, #qr-code-container.enlarged canvas {
+            width: 256px;
+            height: 256px;
         }
         @media (min-width: 768px) {
-            .container {
-                flex-direction: row;
-            }
-            .content-area {
-                flex: 1;
-                margin-right: 20px;
-            }
+            .container { flex-direction: row; }
             .button-container {
                 flex-direction: column;
-                align-self: flex-start;
-                margin-top: 0;
+                width: 168px;
+                flex-shrink: 0;
             }
+            .button-container button { flex: none; }
+            #qr-code-container { display: flex; }
         }
         @media (prefers-color-scheme: dark) {
-            body {
-                background: #333b4d;
+            body { background: #14161a; color: #eceef1; }
+            .content-area {
+                background: #1d2026;
+                border-color: #2b2f37;
+                box-shadow: none;
             }
-            #content, #readonly-content {
-                background: #24262b;
-                color: #fff;
-                border-color: #495265;
+            .button-container button {
+                background: #1d2026;
+                color: #eceef1;
+                border-color: #2b2f37;
+                box-shadow: none;
             }
+            .button-container button:hover { background: #242832; }
+            #toggle-mode { background: #eceef1; border-color: #eceef1; color: #14161a; }
+            #toggle-mode:hover { background: #fff; }
+            #clear-button { color: #ff8a7a; }
+            #clear-button:hover { background: #33231f; }
+            .status-bar { color: #6e7683; }
+            #save-status.error, #word-count.error { color: #ff8a7a; }
+            #readonly-content a { color: #7aa7ff; }
+            .copy-success { background: #eceef1; color: #14161a; }
         }
         @media (max-width: 767px) {
-            .container {
-                flex-direction: column;
-            }
-            .content-area {
-                margin-right: 0;
-            }
-            .button-container {
-                margin-top: 20px;
-            }
-            #qr-code-container {
-                display: none;
-            }
+            .container { padding: 14px; gap: 12px; }
+            #content, #readonly-content { padding: 18px 20px; }
+            .status-bar { padding: 0 20px 10px; }
         }
         @media print {
-            .container {
-                display: none;
-            }
+            .container { display: none; }
             .printable {
                 display: block;
                 white-space: pre-wrap;
                 word-break: break-word;
+                font: inherit;
+                line-height: 1.75;
             }
         }
     </style>
@@ -295,103 +433,413 @@ $note_name_escaped = htmlspecialchars($sanitized_note_name, ENT_QUOTES, 'UTF-8')
 <body>
     <div class="container">
         <div class="content-area">
-            <textarea id="content" style="display: none;"><?php echo $note_content_escaped; ?></textarea>
-            <pre id="readonly-content" contenteditable="false" style="display: none;"><?php echo $note_content_escaped; ?></pre>
+            <textarea id="content" aria-label="笔记内容" placeholder="输入内容，自动保存。把链接发给对方即可分享。" style="display: none;"><?php echo $note_content_escaped; ?></textarea>
+            <pre id="readonly-content" style="display: none;"><?php echo $note_content_escaped; ?></pre>
+            <div class="status-bar"><div id="save-status" role="status" aria-live="polite"></div><div id="word-count"></div></div>
         </div>
         <div class="button-container">
-            <button id="toggle-mode">编辑内容</button>
-            <button id="copy-button">复制内容</button>
-            <button id="copy-link-button">复制链接</button>
-            <div id="qr-code-container"></div>
+            <button type="button" id="toggle-mode">编辑内容</button>
+            <button type="button" id="new-button">新建笔记</button>
+            <button type="button" id="copy-button">复制内容</button>
+            <button type="button" id="copy-link-button">复制链接</button>
+            <button type="button" id="clear-button">清除内容</button>
+            <div id="qr-code-container" title="点击放大"></div>
         </div>
     </div>
-    <pre class="printable"></pre>
-    <div id="copy-success" class="copy-success">内容已复制到剪贴板</div>
-    <div id="copy-link-success" class="copy-success">链接已复制到剪贴板</div>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <pre class="printable"><?php echo $note_content_escaped; ?></pre>
+    <div id="toast" class="copy-success"></div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"
+            integrity="sha512-CNgIRecGo7nphbeZ04Sc13ka07paqdeTu0WR1IM4kNcpmBAUSHSQX0FslNhTDadL4O5SAGapGt4FodqL8My0mA=="
+            crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             const textarea = document.getElementById('content');
             const readonlyContent = document.getElementById('readonly-content');
             const toggleButton = document.getElementById('toggle-mode');
+            const newButton = document.getElementById('new-button');
             const copyButton = document.getElementById('copy-button');
             const copyLinkButton = document.getElementById('copy-link-button');
-            const copySuccess = document.getElementById('copy-success');
-            const copyLinkSuccess = document.getElementById('copy-link-success');
+            const clearButton = document.getElementById('clear-button');
+            const toast = document.getElementById('toast');
             const qrCodeContainer = document.getElementById('qr-code-container');
+            const saveStatus = document.getElementById('save-status');
+            const wordCount = document.getElementById('word-count');
+            const printable = document.querySelector('.printable');
 
-            // 根据是否为新建笔记来决定初始模式
             let isEditMode = <?php echo $is_new_note ? 'true' : 'false'; ?>;
 
-            // 根据模式设置初始显示状态
+            function updateTitle() {
+                const firstLine = textarea.value.split('\n')
+                    .map(function(line) { return line.trim(); })
+                    .filter(function(line) { return line !== ''; })[0];
+                const name = decodeURIComponent(location.pathname.split('/').pop() || '');
+                document.title = (firstLine ? firstLine.slice(0, 20) : name) + ' · TextShare';
+            }
+            updateTitle();
+
+            function updateWordCount() {
+                const text = textarea.value;
+                const count = text.replace(/\s/g, '').length;
+                const bytes = new TextEncoder().encode(text).length;
+                const nearLimit = bytes > 1024 * 100 * 0.9;
+                wordCount.textContent = count + ' 字' + (nearLimit ? ' · 接近上限' : '');
+                wordCount.classList.toggle('error', nearLimit);
+            }
+
+            // 只读模式把网址、邮箱、手机号变成可点链接；用 DOM 节点拼装，不拼 innerHTML，防 XSS
+            function renderReadonly() {
+                const text = textarea.value;
+                readonlyContent.textContent = '';
+                const pattern = /(https?:\/\/[^\s<>"'，。；：！？、）】》]+|www\.[^\s<>"'，。；：！？、）】》]+|[\w.+-]+@[\w-]+\.[\w.-]+|1[3-9]\d{9})/g;
+                let lastIndex = 0;
+                let match;
+                while ((match = pattern.exec(text)) !== null) {
+                    let label = match[0];
+                    const trailing = label.match(/[.,;:!?，。；：！？、）】》"']+$/);
+                    if (trailing && !label.includes('@')) {
+                        label = label.slice(0, -trailing[0].length);
+                    }
+                    if (label === '') {
+                        continue;
+                    }
+                    readonlyContent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+                    const link = document.createElement('a');
+                    link.textContent = label;
+                    if (label.includes('@')) {
+                        link.href = 'mailto:' + label;
+                    } else if (/^1[3-9]\d{9}$/.test(label)) {
+                        link.href = 'tel:' + label;
+                    } else {
+                        link.href = label.startsWith('www.') ? 'https://' + label : label;
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                    }
+                    readonlyContent.appendChild(link);
+                    lastIndex = match.index + label.length;
+                    pattern.lastIndex = lastIndex;
+                }
+                readonlyContent.appendChild(document.createTextNode(text.slice(lastIndex)));
+            }
+
+            // 未保存草稿存本地，断网/关页面后回来可恢复；保存成功即清除
+            const draftKey = 'textshare-draft:' + location.pathname;
+            function saveDraft() {
+                try {
+                    localStorage.setItem(draftKey, textarea.value);
+                } catch (err) { /* 隐私模式等场景下忽略 */ }
+            }
+            function clearDraft() {
+                try {
+                    localStorage.removeItem(draftKey);
+                } catch (err) { /* 同上 */ }
+            }
+
             if (isEditMode) {
                 textarea.style.display = 'block';
-                toggleButton.textContent = '锁定内容';
-                textarea.focus();
+                toggleButton.textContent = '完成编辑';
+                if (window.matchMedia('(pointer: fine)').matches) {
+                    textarea.focus();
+                }
             } else {
                 readonlyContent.style.display = 'block';
             }
+            renderReadonly();
+            updateWordCount();
 
-            // 切换编辑和只读模式
-            toggleButton.addEventListener('click', function() {
-                isEditMode = !isEditMode;
-                if (isEditMode) {
-                    readonlyContent.style.display = 'none';
-                    textarea.style.display = 'block';
-                    toggleButton.textContent = '锁定内容';
-                    textarea.focus();
-                } else {
-                    readonlyContent.textContent = textarea.value;
-                    readonlyContent.style.display = 'block';
-                    textarea.style.display = 'none';
-                    toggleButton.textContent = '编辑内容';
+            // ---------- 自动保存：串行发送、显示状态、失败可见 ----------
+            let saveTimer = null;
+            let inFlight = false;
+            let currentSave = null;
+            let lastSaved = textarea.value;
+
+            function setStatus(text, isError) {
+                saveStatus.textContent = text;
+                saveStatus.classList.toggle('error', !!isError);
+            }
+
+            function saveNow() {
+                if (inFlight) {
+                    // 已有保存请求在飞，等它结束再保存最新内容，保证顺序
+                    return currentSave.then(function() { return saveNow(); });
+                }
+                if (textarea.value === lastSaved) {
+                    return Promise.resolve(true);
+                }
+                const value = textarea.value;
+                inFlight = true;
+                setStatus('保存中…');
+                currentSave = fetch(location.pathname, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: 'text=' + encodeURIComponent(value),
+                    credentials: 'same-origin',
+                    keepalive: encodeURIComponent(value).length < 60000
+                }).then(function(res) {
+                    if (!res.ok) {
+                        throw new Error('HTTP ' + res.status);
+                    }
+                    lastSaved = value;
+                    if (textarea.value === value) {
+                        clearDraft();
+                    }
+                    setStatus('已保存 ' + new Date().toLocaleTimeString());
+                    return true;
+                }).catch(function() {
+                    setStatus('保存失败，请重试', true);
+                    return false;
+                }).then(function(ok) {
+                    inFlight = false;
+                    // 保存期间又有新输入，接着保存最新内容，避免乱序覆盖
+                    if (ok && textarea.value !== lastSaved) {
+                        return saveNow();
+                    }
+                    return ok && textarea.value === lastSaved;
+                });
+                return currentSave;
+            }
+
+            function scheduleSave() {
+                clearTimeout(saveTimer);
+                saveTimer = setTimeout(saveNow, 300);
+            }
+
+            function flushSave() {
+                clearTimeout(saveTimer);
+                return saveNow();
+            }
+
+            document.addEventListener('keydown', function(e) {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                    e.preventDefault();
+                    flushSave().then(function(ok) {
+                        if (ok) {
+                            showToast('已保存');
+                        }
+                    });
                 }
             });
 
-            // 复制内容到剪贴板
-            copyButton.addEventListener('click', function() {
-                const textToCopy = isEditMode ? textarea.value : readonlyContent.textContent;
-                navigator.clipboard.writeText(textToCopy).then(function() {
-                    copySuccess.style.display = 'block';
-                    setTimeout(function() {
-                        copySuccess.style.display = 'none';
-                    }, 2000);
-                });
-            });
-
-            // 复制链接到剪贴板
-            copyLinkButton.addEventListener('click', function() {
-                const linkToCopy = window.location.href;
-                navigator.clipboard.writeText(linkToCopy).then(function() {
-                    copyLinkSuccess.style.display = 'block';
-                    setTimeout(function() {
-                        copyLinkSuccess.style.display = 'none';
-                    }, 2000);
-                });
-            });
-
-            // 生成二维码
-            new QRCode(qrCodeContainer, {
-                text: window.location.href,
-                width: 128,
-                height: 128,
-            });
-
-            // 自动保存笔记内容（防抖保存）
-            let saveTimeout = null;
             textarea.addEventListener('input', function() {
-                clearTimeout(saveTimeout);
-                saveTimeout = setTimeout(function() {
-                    const noteContent = textarea.value;
-                    fetch(location.pathname, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/x-www-form-urlencoded',
-                        },
-                        body: 'text=' + encodeURIComponent(noteContent),
-                    });
-                }, 1000);
+                printable.textContent = textarea.value;
+                updateTitle();
+                updateWordCount();
+                saveDraft();
+                if (textarea.value !== lastSaved) {
+                    setStatus('未保存');
+                }
+                scheduleSave();
             });
+
+            // 关页面/切后台时尽量把未保存内容发出去；发不出去就拦一下提醒
+            window.addEventListener('beforeunload', function(e) {
+                if (textarea.value === lastSaved) {
+                    return;
+                }
+                const body = new URLSearchParams({ text: textarea.value });
+                if (!inFlight && body.toString().length < 60000
+                    && navigator.sendBeacon && navigator.sendBeacon(location.pathname, body)) {
+                    lastSaved = textarea.value;
+                    return;
+                }
+                e.preventDefault();
+                e.returnValue = '';
+            });
+            window.addEventListener('online', function() {
+                flushSave();
+            });
+            document.addEventListener('visibilitychange', function() {
+                if (document.visibilityState === 'hidden') {
+                    flushSave();
+                }
+            });
+            window.addEventListener('beforeprint', function() {
+                printable.textContent = isEditMode ? textarea.value : readonlyContent.textContent;
+            });
+
+            textarea.addEventListener('keydown', function(e) {
+                if (e.key !== 'Tab') {
+                    return;
+                }
+                e.preventDefault();
+                const start = textarea.selectionStart;
+                const end = textarea.selectionEnd;
+                const value = textarea.value;
+                if (!e.shiftKey && start === end) {
+                    textarea.setRangeText('  ', start, end, 'end');
+                } else {
+                    const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+                    const block = value.slice(lineStart, end);
+                    const changed = e.shiftKey
+                        ? block.replace(/^ {1,2}/gm, '')
+                        : block.replace(/^/gm, '  ');
+                    textarea.setRangeText(changed, lineStart, end, 'select');
+                }
+                textarea.dispatchEvent(new Event('input'));
+            });
+
+            // ---------- 编辑/只读切换：切到只读前先保存成功 ----------
+            function enterEditMode() {
+                if (isEditMode) {
+                    return;
+                }
+                isEditMode = true;
+                readonlyContent.style.display = 'none';
+                textarea.style.display = 'block';
+                toggleButton.textContent = '完成编辑';
+                textarea.focus();
+            }
+
+            function exitEditMode() {
+                if (!isEditMode) {
+                    return;
+                }
+                flushSave().then(function(ok) {
+                    if (!ok) {
+                        return; // 保存失败就留在编辑模式，状态栏已提示
+                    }
+                    isEditMode = false;
+                    renderReadonly();
+                    printable.textContent = textarea.value;
+                    readonlyContent.style.display = 'block';
+                    textarea.style.display = 'none';
+                    toggleButton.textContent = '编辑内容';
+                });
+            }
+
+            toggleButton.addEventListener('click', function() {
+                if (isEditMode) {
+                    exitEditMode();
+                } else {
+                    enterEditMode();
+                }
+            });
+            readonlyContent.addEventListener('dblclick', enterEditMode);
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape' && isEditMode) {
+                    exitEditMode();
+                }
+            });
+
+            // ---------- 新建笔记：先保存当前内容，再跳到新随机地址 ----------
+            newButton.addEventListener('click', function() {
+                flushSave().then(function(ok) {
+                    if (!ok) {
+                        showToast('保存失败，未新建');
+                        return;
+                    }
+                    location.href = location.pathname.replace(/[^/]*$/, '');
+                });
+            });
+
+            // ---------- 复制：clipboard API 不可用时（http 等）走 execCommand 兜底 ----------
+            let toastTimer = null;
+            function showToast(text) {
+                toast.textContent = text;
+                toast.style.display = 'block';
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(function() { toast.style.display = 'none'; }, 2000);
+            }
+
+            function copyText(text, successText) {
+                function fallback() {
+                    const helper = document.createElement('textarea');
+                    helper.value = text;
+                    helper.style.position = 'fixed';
+                    helper.style.opacity = '0';
+                    document.body.appendChild(helper);
+                    helper.select();
+                    let ok = false;
+                    try {
+                        ok = document.execCommand('copy');
+                    } catch (err) {
+                        ok = false;
+                    }
+                    document.body.removeChild(helper);
+                    showToast(ok ? successText : '复制失败，请手动复制');
+                }
+                if (navigator.clipboard && window.isSecureContext) {
+                    navigator.clipboard.writeText(text).then(function() {
+                        showToast(successText);
+                    }, fallback);
+                } else {
+                    fallback();
+                }
+            }
+
+            copyButton.addEventListener('click', function() {
+                const text = isEditMode ? textarea.value : readonlyContent.textContent;
+                if (text === '') {
+                    showToast('没有内容');
+                    return;
+                }
+                copyText(text, '已复制内容');
+            });
+            copyLinkButton.addEventListener('click', function() {
+                copyText(window.location.href, '已复制链接');
+            });
+
+            // ---------- 清除内容：删除笔记并释放链接 ----------
+            clearButton.addEventListener('click', function() {
+                if (textarea.value === '' && lastSaved === '') {
+                    showToast('没有内容');
+                    return;
+                }
+                if (!window.confirm('确定清除内容吗？')) {
+                    return;
+                }
+                clearTimeout(saveTimer);
+                textarea.value = '';
+                renderReadonly();
+                printable.textContent = '';
+                updateTitle();
+                updateWordCount();
+                // POST 空内容即删除服务器上的笔记文件；若有保存请求在飞会排队在其后执行
+                flushSave().then(function(ok) {
+                    if (!ok) {
+                        setStatus('清除失败，请重试', true);
+                        return;
+                    }
+                    isEditMode = true;
+                    readonlyContent.style.display = 'none';
+                    textarea.style.display = 'block';
+                    toggleButton.textContent = '完成编辑';
+                    clearDraft();
+                    setStatus('已清除，链接已释放');
+                    showToast('已清除');
+                    textarea.focus();
+                });
+            });
+
+            // ---------- 二维码：最后生成且隔离失败，CDN 挂了不影响编辑保存 ----------
+            try {
+                if (typeof QRCode !== 'undefined') {
+                    new QRCode(qrCodeContainer, {
+                        text: window.location.href,
+                        width: 128,
+                        height: 128
+                    });
+                } else {
+                    qrCodeContainer.style.display = 'none';
+                }
+            } catch (err) {
+                qrCodeContainer.style.display = 'none';
+            }
+            qrCodeContainer.addEventListener('click', function() {
+                qrCodeContainer.classList.toggle('enlarged');
+            });
+
+            try {
+                const draft = localStorage.getItem(draftKey);
+                if (draft !== null && draft !== textarea.value) {
+                    textarea.value = draft;
+                    printable.textContent = draft;
+                    updateTitle();
+                    updateWordCount();
+                    renderReadonly();
+                    setStatus('已恢复未保存草稿');
+                    scheduleSave();
+                }
+            } catch (err) { /* 隐私模式等场景下忽略 */ }
         });
     </script>
 </body>
