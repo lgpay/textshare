@@ -1,8 +1,12 @@
 <?php
 
-// 笔记保存目录。建议改成文档根目录之外的绝对路径，安全性更好；
-// 默认放在项目内的 _tmp/，靠 _tmp/.htaccess 拒绝直接访问（仅 Apache 有效）。
+// 笔记保存目录。优先用文档根目录之外的 ../_tmp（存在且可写时），
+// 避免 Nginx 等不执行 .htaccess 的服务器直访笔记文件；否则用项目内 _tmp/。
 $notes_directory = __DIR__ . '/_tmp';
+$outside_notes_directory = dirname(__DIR__) . '/_tmp';
+if (is_dir($outside_notes_directory) && is_writable($outside_notes_directory)) {
+    $notes_directory = $outside_notes_directory;
+}
 $absolute_notes_directory = realpath($notes_directory);
 
 $MAX_NOTE_SIZE = 1024 * 100;   // 单篇笔记上限 100KB
