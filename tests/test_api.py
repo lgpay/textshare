@@ -51,16 +51,16 @@ BROWSER = {"User-Agent": "Mozilla/5.0"}
 
 def run_tests():
     s, h, _ = req("GET", "/")
-    check("root redirect 12hex",
-          s == 302 and re.fullmatch(r"/[0-9a-f]{12}", h.get("Location", "")) is not None,
+    check("root redirect 6hex",
+          s == 302 and re.fullmatch(r"/[0-9a-f]{6}", h.get("Location", "")) is not None,
           h.get("Location", ""))
 
     s, h, b = req("POST", "/?new", "text=" + urllib.parse.quote("你好 world"), FORM)
     j = json.loads(b)
     name = j["name"]
     created.append(name)
-    check("POST new 201 12hex",
-          s == 201 and re.fullmatch(r"[0-9a-f]{12}", name) is not None, b.decode())
+    check("POST new 201 6hex",
+          s == 201 and re.fullmatch(r"[0-9a-f]{6}", name) is not None, b.decode())
     check("url absolute", j["url"].endswith("/" + name), j["url"])
 
     s, h, b = req("GET", f"/{name}?raw", headers=BROWSER)

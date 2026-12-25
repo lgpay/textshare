@@ -99,7 +99,7 @@ http://your-domain.com/
 
 ### 5. 可选配置：随机名长度
 
-随机笔记名默认 12 位十六进制（6 字节，48 bit）。可用环境变量 `TEXTSHARE_RANDOM_BYTES` 自定义字节数（十六进制字符数 = 字节数 × 2，取值 2–32，不建议小于 6，太短会被枚举）：
+随机笔记名默认 6 位十六进制（3 字节，24 bit）。可用环境变量 `TEXTSHARE_RANDOM_BYTES` 自定义字节数（十六进制字符数 = 字节数 × 2，取值 2–32；公开部署建议调大，太短会被枚举）：
 
 ```apache
 # .htaccess 中加一行，例如改成 16 位
@@ -175,7 +175,7 @@ index.php?note=your-note-name
 
 ### 1. 创建随机地址笔记
 
-创建一个随机名称的笔记，并写入文本内容。随机名为 12 位十六进制（48 bit），撞名会自动换一个重试，不会覆盖已有笔记。
+创建一个随机名称的笔记，并写入文本内容。随机名为 6 位十六进制（24 bit），撞名会自动换一个重试，不会覆盖已有笔记。
 
 ```http
 POST /?new
@@ -314,7 +314,7 @@ TextShare 适合：
 
 `.htaccess` 中已经预留了 Basic Auth 的示例配置注释。
 
-已内置的防护：随机名 48 bit 且撞名重试不覆盖、写操作只走 POST、写入加锁并原子落盘（临时文件 + rename）、安全响应头（CSP、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`、`nosniff`）、二维码脚本带 SRI 且加载失败不影响编辑保存。
+已内置的防护：随机名撞名重试不覆盖（默认 6 位，公开部署建议用 TEXTSHARE_RANDOM_BYTES 调大）、写操作只走 POST、写入加锁并原子落盘（临时文件 + rename）、安全响应头（CSP、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`、`nosniff`）、二维码脚本带 SRI 且加载失败不影响编辑保存。
 
 ---
 

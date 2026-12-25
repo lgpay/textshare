@@ -8,10 +8,10 @@ $absolute_notes_directory = realpath($notes_directory);
 $MAX_NOTE_SIZE = 1024 * 100;   // 单篇笔记上限 100KB
 $MAX_NAME_LENGTH = 64;         // 笔记名最大长度
 
-// 随机名长度（字节数，十六进制字符数 = 字节数 × 2），默认 6 字节 = 12 位（48 bit）。
-// 可用环境变量 TEXTSHARE_RANDOM_BYTES 自定义，取值 2–32；不建议小于 6，太短会被枚举。
+// 随机名长度（字节数，十六进制字符数 = 字节数 × 2），默认 3 字节 = 6 位（24 bit）。
+// 可用环境变量 TEXTSHARE_RANDOM_BYTES 自定义，取值 2–32；公开部署建议调大，太短会被枚举。
 // Apache 可在 .htaccess 里写 SetEnv TEXTSHARE_RANDOM_BYTES 8，Nginx 用 fastcgi_param 传入。
-$RANDOM_BYTES = 6;
+$RANDOM_BYTES = 3;
 $random_bytes_env = isset($_SERVER['TEXTSHARE_RANDOM_BYTES'])
     ? $_SERVER['TEXTSHARE_RANDOM_BYTES']
     : getenv('TEXTSHARE_RANDOM_BYTES');
