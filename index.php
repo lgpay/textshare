@@ -252,188 +252,138 @@ $page_title_escaped = htmlspecialchars($page_title, ENT_QUOTES | ENT_SUBSTITUTE,
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title><?php echo $page_title_escaped; ?> · TextShare</title>
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f5f7">
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#14161a">
     <link rel="icon" href="<?php echo base_path(); ?>/favicon.ico" sizes="any">
     <link rel="icon" href="<?php echo base_path(); ?>/favicon.svg" type="image/svg+xml">
     <style>
+        :root {
+            --bg: #f4f5f7; --card: #fff; --text: #1a1d21; --muted: #9aa1ab;
+            --border: #e6e8ec; --hover: #f7f8fa; --accent: #1a1d21; --on-accent: #fff;
+            --danger: #d64541; --danger-bg: #fdf0ef; --link: #2563eb;
+            --shadow: 0 8px 30px rgba(20, 24, 40, .06);
+            color-scheme: light;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #14161a; --card: #1d2026; --text: #eceef1; --muted: #6e7683;
+                --border: #2b2f37; --hover: #242832; --accent: #eceef1; --on-accent: #14161a;
+                --danger: #ff8a7a; --danger-bg: #33231f; --link: #7aa7ff;
+                --shadow: none; color-scheme: dark;
+            }
+        }
         * { box-sizing: border-box; }
         body {
             margin: 0;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
                          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-            background: #f4f5f7;
-            color: #1a1d21;
+            background: var(--bg); color: var(--text);
+            -webkit-tap-highlight-color: transparent;
         }
+        ::selection { background: rgba(37, 99, 235, .22); }
         .container {
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            max-width: 1080px;
-            height: 100dvh;
-            margin: 0 auto;
-            padding: 20px;
+            display: flex; flex-direction: column; gap: 16px;
+            max-width: 1180px; height: 100dvh; margin: 0 auto;
+            padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+                     max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
         }
         .content-area {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            min-height: 0;
-            background: #fff;
-            border: 1px solid #e6e8ec;
-            border-radius: 16px;
-            box-shadow: 0 8px 30px rgba(20, 24, 40, .06);
-            overflow: hidden;
+            flex: 1; display: flex; flex-direction: column; min-height: 0;
+            background: var(--card); border: 1px solid var(--border);
+            border-radius: 16px; box-shadow: var(--shadow); overflow: hidden;
         }
         #content, #readonly-content {
-            flex: 1;
-            margin: 0;
-            padding: 24px 28px;
-            overflow-y: auto;
-            resize: none;
-            width: 100%;
-            border: none;
-            background: transparent;
-            color: inherit;
-            font: inherit;
-            font-size: 16px;
-            line-height: 1.75;
+            flex: 1; margin: 0; padding: 24px 28px; overflow-y: auto; resize: none;
+            width: 100%; border: none; background: transparent; color: inherit;
+            font: inherit; font-size: 16px; line-height: 1.75; tab-size: 2;
+            caret-color: var(--link); scrollbar-width: thin;
+            scrollbar-color: var(--border) transparent; overscroll-behavior: contain;
         }
+        #content::placeholder { color: var(--muted); }
         #content:focus { outline: none; }
-        #readonly-content {
-            white-space: pre-wrap;
-            word-break: break-word;
-            touch-action: manipulation;
-        }
+        #readonly-content { white-space: pre-wrap; word-break: break-word; touch-action: manipulation; }
+        #readonly-content a { color: var(--link); text-decoration: underline; text-underline-offset: 3px; word-break: break-all; }
         .status-bar {
-            display: flex;
-            justify-content: space-between;
-            gap: 16px;
-            min-height: 22px;
-            padding: 0 28px 12px;
-            font-size: 13px;
-            color: #9aa1ab;
+            display: flex; justify-content: space-between; align-items: center; gap: 16px;
+            min-height: 36px; padding: 6px 28px 10px; font-size: 13px; color: var(--muted);
+            border-top: 1px solid var(--border);
         }
-        #save-status.error, #word-count.error { color: #d64541; }
-        #word-count { flex-shrink: 0; }
-        .status-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-        .github-link { display: inline-flex; color: inherit; opacity: .65; }
-        .github-link:hover { opacity: 1; }
+        #save-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #save-status.error, #word-count.error { color: var(--danger); }
+        .status-right { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+        .github-link { display: inline-flex; padding: 4px; margin: -4px; color: inherit; opacity: .65; border-radius: 6px; }
         .github-link svg { width: 16px; height: 16px; fill: currentColor; }
-        #readonly-content a {
-            color: #2563eb;
-            text-decoration: underline;
-            text-underline-offset: 3px;
-            word-break: break-all;
-        }
         .printable { display: none; }
-        .button-container {
-            display: flex;
-            flex-direction: row;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
+        .button-container { display: flex; flex-wrap: wrap; gap: 10px; }
         .button-container button {
-            flex: 1 1 100px;
-            padding: 11px 16px;
-            font: inherit;
-            font-size: 15px;
-            cursor: pointer;
-            background: #fff;
-            color: #1a1d21;
-            border: 1px solid #e6e8ec;
-            border-radius: 12px;
+            flex: 1 1 100px; min-height: 46px; padding: 11px 16px;
+            font: inherit; font-size: 15px; cursor: pointer;
+            background: var(--card); color: var(--text);
+            border: 1px solid var(--border); border-radius: 12px;
             box-shadow: 0 2px 10px rgba(20, 24, 40, .04);
-            transition: background .15s ease, transform .15s ease;
+            transition: background .15s ease, transform .1s ease;
+            touch-action: manipulation; user-select: none; -webkit-user-select: none;
         }
-        .button-container button:hover { background: #f7f8fa; }
         .button-container button:active { transform: scale(.98); }
-        #toggle-mode {
-            background: #1a1d21;
-            border-color: #1a1d21;
-            color: #fff;
+        button:focus-visible, a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+        #toggle-mode { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+        #clear-button { color: var(--danger); }
+        @media (hover: hover) {
+            .button-container button:hover { background: var(--hover); }
+            #toggle-mode:hover { background: var(--accent); opacity: .88; }
+            #clear-button:hover { background: var(--danger-bg); }
+            .github-link:hover { opacity: 1; }
         }
-        #toggle-mode:hover { background: #2c3138; }
-        #clear-button { color: #d64541; }
-        #clear-button:hover { background: #fdf0ef; }
         .copy-success {
-            position: fixed;
-            bottom: 28px;
-            left: 50%;
-            transform: translateX(-50%);
-            background: #1a1d21;
-            color: #fff;
-            padding: 10px 18px;
-            border-radius: 999px;
-            font-size: 14px;
+            position: fixed; left: 50%; transform: translateX(-50%);
+            bottom: calc(28px + env(safe-area-inset-bottom));
+            background: var(--accent); color: var(--on-accent);
+            padding: 10px 18px; border-radius: 999px; font-size: 14px;
             box-shadow: 0 8px 24px rgba(20, 24, 40, .18);
-            display: none;
-            z-index: 1000;
+            display: none; z-index: 1000; max-width: calc(100vw - 32px);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         }
         #qr-code-container {
-            display: none;
-            justify-content: center;
-            background: #fff;
-            border: 1px solid #e6e8ec;
-            border-radius: 16px;
-            box-shadow: 0 8px 30px rgba(20, 24, 40, .06);
-            padding: 16px;
+            display: none; justify-content: center; background: #fff;
+            border: 1px solid var(--border); border-radius: 16px;
+            box-shadow: var(--shadow); padding: 16px; cursor: zoom-in;
         }
-        #qr-code-container { cursor: zoom-in; }
         #qr-code-container img, #qr-code-container canvas { display: block; }
         #qr-code-container.enlarged { cursor: zoom-out; }
-        #qr-code-container.enlarged img, #qr-code-container.enlarged canvas {
-            width: 256px;
-            height: 256px;
-        }
+        #qr-code-container.enlarged img, #qr-code-container.enlarged canvas { width: 256px; height: 256px; }
         @media (min-width: 768px) {
             .container { flex-direction: row; }
-            .button-container {
-                flex-direction: column;
-                width: 168px;
-                flex-shrink: 0;
-            }
+            .button-container { flex-direction: column; width: 176px; flex-shrink: 0; }
             .button-container button { flex: none; }
             #qr-code-container { display: flex; }
         }
-        @media (prefers-color-scheme: dark) {
-            body { background: #14161a; color: #eceef1; }
-            .content-area {
-                background: #1d2026;
-                border-color: #2b2f37;
-                box-shadow: none;
-            }
-            .button-container button {
-                background: #1d2026;
-                color: #eceef1;
-                border-color: #2b2f37;
-                box-shadow: none;
-            }
-            .button-container button:hover { background: #242832; }
-            #toggle-mode { background: #eceef1; border-color: #eceef1; color: #14161a; }
-            #toggle-mode:hover { background: #fff; }
-            #clear-button { color: #ff8a7a; }
-            #clear-button:hover { background: #33231f; }
-            .status-bar { color: #6e7683; }
-            #save-status.error, #word-count.error { color: #ff8a7a; }
-            #readonly-content a { color: #7aa7ff; }
-            .copy-success { background: #eceef1; color: #14161a; }
-        }
         @media (max-width: 767px) {
-            .container { padding: 14px; gap: 12px; }
+            .container {
+                gap: 12px;
+                padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+                         max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+            }
             #content, #readonly-content { padding: 18px 20px; }
-            .status-bar { padding: 0 20px 10px; }
+            .status-bar { padding: 6px 20px 10px; }
+            .button-container { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+            .button-container button { padding: 10px 6px; font-size: 14px; min-height: 44px; }
+            #toggle-mode { grid-column: span 1; }
+        }
+        @media (max-height: 500px) and (orientation: landscape) {
+            .container { padding-top: 10px; padding-bottom: 10px; gap: 10px; }
+            #content, #readonly-content { padding: 14px 20px; }
+            .button-container button { min-height: 40px; padding: 8px 12px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            * { transition: none !important; }
         }
         @media print {
             .container { display: none; }
             .printable {
-                display: block;
-                white-space: pre-wrap;
-                word-break: break-word;
-                font: inherit;
-                line-height: 1.75;
+                display: block; white-space: pre-wrap; word-break: break-word;
+                font: inherit; line-height: 1.75;
             }
         }
     </style>
